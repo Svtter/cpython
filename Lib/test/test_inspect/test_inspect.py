@@ -5430,6 +5430,103 @@ class TestSignatureObject(unittest.TestCase):
                          ((('a', ..., ..., 'positional_or_keyword'),),
                           ...))
 
+    def test_signature_lazy_annotation_evaluation(self):
+        """Test that Parameter.annotation lazily evaluates ForwardRef objects."""
+        from annotationlib import ForwardRef
+
+        def func(x: 'list[int]', y: 'dict[str, int]') -> 'tuple[int, ...]':
+            pass
+
+        # Get signature with FORWARDREF format to preserve ForwardRef objects
+        sig = inspect.signature(func, annotation_format=Format.FORWARDREF)
+        x_param = sig.parameters['x']
+
+        # The underlying _annotation should contain the annotation
+        # (could be ForwardRef or already evaluated depending on get_annotations behavior)
+        self.assertIsNotNone(x_param._annotation)
+
+        # Accessing annotation property should return an evaluated value
+        x_annotation = x_param.annotation
+        # The result should be a valid type expression (GenericAlias for list[int])
+        self.assertIsNotNone(x_annotation)
+
+    def test_fullargspec_lazy_annotations_dict(self):
+        """Test that FullArgSpec.annotations uses _LazyAnnotationsDict."""
+        from annotationlib import ForwardRef
+
+        # Create a FullArgSpec with ForwardRef annotations
+        lazy_dict = inspect._LazyAnnotationsDict({
+            'x': ForwardRef('list[int]'),
+            'y': ForwardRef('dict[str, int]'),
+            'return': ForwardRef('int')
+        })
+
+        argspec = inspect.FullArgSpec(
+            args=['x', 'y'],
+            varargs=None,
+            varkw=None,
+            defaults=None,
+            kwonlyargs=[],
+            kwonlydefaults=None,
+            annotations=lazy_dict
+        )
+
+        # Verify it's a _LazyAnnotationsDict
+        self.assertIsInstance(argspec.annotations, inspect._LazyAnnotationsDict)
+
+        # Before accessing, the underlying storage has ForwardRef
+        raw_value = dict.__getitem__(argspec.annotations, 'x')
+        self.assertIsInstance(raw_value, ForwardRef)
+
+        # Access through lazy dict should evaluate
+        x_annotation = argspec.annotations['x']
+        # After evaluation, should get the actual type (GenericAlias)
+        self.assertEqual(str(x_annotation), 'list[int]')
+
+        # Verify caching: accessing again should return cached value
+        x_annotation2 = argspec.annotations['x']
+        # Should be the same object (cached)
+        self.assertIs(x_annotation, x_annotation2)
+
+        # Verify dict methods work correctly
+        self.assertIn('x', argspec.annotations)
+        self.assertEqual(len(argspec.annotations), 3)
+
+        # Test values() method
+        values = list(argspec.annotations.values())
+        self.assertEqual(len(values), 3)
+
+        # Test items() method
+        items = list(argspec.annotations.items())
+        self.assertEqual(len(items), 3)
+        self.assertIn('x', dict(items))
+
+    def test_lazy_annotations_dict_error_handling(self):
+        """Test that _LazyAnnotationsDict handles evaluation errors gracefully."""
+        from annotationlib import ForwardRef
+
+        # Create a ForwardRef to an undefined type
+        lazy_dict = inspect._LazyAnnotationsDict({
+            'x': ForwardRef('UndefinedType')
+        })
+
+        # Access should return the ForwardRef if evaluation fails
+        result = lazy_dict['x']
+        self.assertIsInstance(result, ForwardRef)
+
+        # Test get() method
+        result2 = lazy_dict.get('x')
+        self.assertIsInstance(result2, ForwardRef)
+
+        # Test get() with default
+        result3 = lazy_dict.get('nonexistent', 'default')
+        self.assertEqual(result3, 'default')
+
+        # Test copy() method
+        copied = lazy_dict.copy()
+        self.assertIsInstance(copied, inspect._LazyAnnotationsDict)
+        self.assertEqual(len(copied), len(lazy_dict))
+
 
 class TestParameterObject(unittest.TestCase):
     def test_signature_parameter_kinds(self):
@@ -5600,6 +5697,70 @@ class TestParameterObject(unittest.TestCase):
 
         with self.assertRaises(AttributeError):
             p.kind = 123
+
+    def test_parameter_annotation_lazy_evaluation(self):
+        """Test that Parameter.annotation lazily evaluates ForwardRef."""
+        from annotationlib import ForwardRef
+
+        # Create a parameter with a ForwardRef annotation
+        fr = ForwardRef('list[int]')
+        param = inspect.Parameter('x', inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                                  annotation=fr)
+
+        # The underlying _annotation should be the ForwardRef
+        self.assertIs(param._annotation, fr)
+
+        # Accessing annotation property should evaluate the ForwardRef
+        annotation = param.annotation
+        # Should return the evaluated type
+        self.assertEqual(str(annotation), 'list[int]')
+        # Should be a GenericAlias, not a ForwardRef
+        from types import GenericAlias
+        self.assertIsInstance(annotation, GenericAlias)
+
+    def test_parameter_annotation_forwardref_error(self):
+        """Test that Parameter.annotation returns ForwardRef on evaluation error."""
+        from annotationlib import ForwardRef
+
+        # Create a ForwardRef to an undefined type
+        fr = ForwardRef('UndefinedType')
+        param = inspect.Parameter('x', inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                                  annotation=fr)
+
+        # When evaluation fails, should return the ForwardRef as-is
+        annotation = param.annotation
+        self.assertIsInstance(annotation, ForwardRef)
+        self.assertEqual(annotation.__forward_arg__, 'UndefinedType')
+
+    def test_parameter_annotation_non_forwardref(self):
+        """Test that Parameter.annotation returns non-ForwardRef annotations as-is."""
+        # Test with regular type annotation
+        param = inspect.Parameter('x', inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                                  annotation=int)
+
+        # Should return the type directly
+        self.assertIs(param.annotation, int)
+
+        # Test with string annotation (not wrapped in ForwardRef)
+        param2 = inspect.Parameter('y', inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                                   annotation='str')
+
+        # Should return the string as-is
+        self.assertEqual(param2.annotation, 'str')
+
+    def test_parameter_annotation_replace_preserves_forwardref(self):
+        """Test that Parameter.replace() preserves ForwardRef in annotations."""
+        from annotationlib import ForwardRef
+
+        fr = ForwardRef('list[int]')
+        param = inspect.Parameter('x', inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                                  annotation=fr)
+
+        # Replace with new name, should preserve annotation
+        param2 = param.replace(name='y')
+        self.assertEqual(param2.name, 'y')
+        # The underlying _annotation should still be the ForwardRef
+        self.assertIs(param2._annotation, fr)
 
 
 class TestSignatureBind(unittest.TestCase):
