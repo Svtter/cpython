@@ -1251,6 +1251,47 @@ def getargs(co):
     return Arguments(args + kwonlyargs, varargs, varkw)
 
 
+class _LazyAnnotationsDict(dict):
+    """A dict subclass that lazily evaluates ForwardRef annotations.
+
+    This dict evaluates ForwardRef objects on access rather than at
+    creation time, providing lazy evaluation semantics for annotations.
+    """
+
+    def __getitem__(self, key):
+        from annotationlib import ForwardRef
+
+        value = super().__getitem__(key)
+        if isinstance(value, ForwardRef):
+            try:
+                # Evaluate and cache the result
+                evaluated = value.evaluate()
+                super().__setitem__(key, evaluated)
+                return evaluated
+            except Exception:
+                # If evaluation fails, return the ForwardRef as-is
+                return value
+        return value
+
+    def get(self, key, default=None):
+        try:
+            return self[key]
+        except KeyError:
+            return default
+
+    def values(self):
+        """Return values, evaluating ForwardRefs as needed."""
+        return [self[key] for key in self]
+
+    def items(self):
+        """Return items, evaluating ForwardRefs as needed."""
+        return [(key, self[key]) for key in self]
+
+    def copy(self):
+        """Return a shallow copy."""
+        return _LazyAnnotationsDict(super().copy())
+
+
 FullArgSpec = namedtuple('FullArgSpec',
     'args, varargs, varkw, defaults, kwonlyargs, kwonlydefaults, annotations')
 
@@ -1304,7 +1345,7 @@ def getfullargspec(func):
     varkw = None
     posonlyargs = []
     kwonlyargs = []
-    annotations = {}
+    annotations = _LazyAnnotationsDict()
     defaults = ()
     kwdefaults = {}
 
@@ -1332,8 +1373,10 @@ def getfullargspec(func):
         elif kind is _VAR_KEYWORD:
             varkw = name
 
-        if param.annotation is not param.empty:
-            annotations[name] = param.annotation
+        # Use _annotation directly to preserve ForwardRef objects
+        # for lazy evaluation through _LazyAnnotationsDict
+        if param._annotation is not param.empty:
+            annotations[name] = param._annotation
 
     if not kwdefaults:
         # compatibility with 'func.__kwdefaults__'
@@ -2764,7 +2807,23 @@ class Parameter:
 
     @property
     def annotation(self):
-        return self._annotation
+        """Return the annotation for the parameter.
+
+        If the annotation is a ForwardRef, it will be automatically
+        evaluated to provide lazy evaluation semantics.
+        """
+        from annotationlib import ForwardRef
+
+        ann = self._annotation
+        if isinstance(ann, ForwardRef):
+            # Evaluate ForwardRef lazily when accessed
+            try:
+                return ann.evaluate()
+            except Exception:
+                # If evaluation fails, return the ForwardRef as-is
+                # This maintains compatibility with Format.FORWARDREF
+                return ann
+        return ann
 
     @property
     def kind(self):
